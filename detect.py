@@ -112,7 +112,10 @@ def probe_origin(window, spec: dict) -> tuple[int, int, int, int]:
         )
     x, y, w, h = (int(v) for v in rect)
     abs_x, abs_y = window.to_absolute(x, y)
-    return abs_x - w // 2, abs_y - h // 2, max(1, w), max(1, h)
+    scale = window.coordinate_scale
+    width = max(1, round(w * scale))
+    height = max(1, round(h * scale))
+    return abs_x - width // 2, abs_y - height // 2, width, height
 
 
 def wait_stable(grabber, window, spec: dict, stop_event, clock=time.monotonic,
@@ -170,7 +173,9 @@ def wait_for(
     on_poll=None,
     clock=time.monotonic,
     sleeper=time.sleep,
-) -> Color:
+    *,
+    interrupt_matches=None,
+) -> Color | None:
     probe = [int(v) for v in spec["probe"]]
     if len(probe) != 4:
         raise ValueError(f"probe 必須是 [x, y, w, h]: {spec['probe']!r}")
@@ -179,11 +184,13 @@ def wait_for(
     interval = float(spec.get("interval", 0.1))
     deadline = clock() + timeout
     while True:
+        if stop_event.is_set():
+            raise WaitAborted
+        if interrupt_matches is not None and interrupt_matches():
+            return None
         actual = grabber.probe(left, top, width, height)
         if evaluate(actual, spec):
             return actual
-        if stop_event.is_set():
-            raise WaitAborted
         if clock() >= deadline:
             raise WaitTimeout
         if on_poll is not None:

@@ -87,6 +87,7 @@ def foreground_hwnd() -> int:
 
 VK_MENU = 0x12
 KEYEVENTF_KEYUP = 0x0002
+ASPECT_RATIO_TOLERANCE = 0.01
 
 
 def _unlock_foreground() -> None:
@@ -150,6 +151,8 @@ class GameWindow:
         process: str = "",
         min_size: tuple[int, int] = (1, 1),
         hwnd: int | None = None,
+        expect_size: list[int] | tuple[int, int] | None = None,
+        scale_to_window: bool = False,
     ):
         self.title = title or ""
         self.class_name = class_name or ""
@@ -157,6 +160,15 @@ class GameWindow:
         self.min_size = (int(min_size[0]), int(min_size[1]))
         self.hwnd_pin = int(hwnd) if hwnd else None
         self.offset = (int(offset[0]), int(offset[1]))
+        self.expect_size = None
+        if expect_size:
+            width, height = (int(value) for value in expect_size)
+            if min(width, height) <= 0:
+                raise ValueError("expect_size 的寬高必須大於 0")
+            self.expect_size = (width, height)
+        if scale_to_window and self.expect_size is None:
+            raise ValueError("啟用 scale_to_window 時必須設定 expect_size")
+        self.scale_to_window = scale_to_window
         self._hwnd: int | None = None
         self._origin: tuple[int, int] = (0, 0)
         self._size: tuple[int, int] = (0, 0)
@@ -265,6 +277,38 @@ class GameWindow:
             "height": height,
         }
 
+    @property
+    def coordinate_scale(self) -> float:
+        if not self.scale_to_window or self.expect_size is None:
+            return 1.0
+        width, height = self.viewport
+        ref_width, ref_height = self.expect_size
+        return min(width / ref_width, height / ref_height)
+
+    def viewport_error(self) -> str | None:
+        if self.size[0] <= self.offset[0] or self.size[1] <= self.offset[1]:
+            return "遊戲可視區沒有有效尺寸，請還原視窗並檢查 origin_offset"
+        if self.expect_size is None or self.viewport == self.expect_size:
+            return None
+        if not self.scale_to_window:
+            return f"可視區尺寸不符：目前 {self.viewport}，預期 {self.expect_size}"
+        width, height = self.viewport
+        ref_width, ref_height = self.expect_size
+        aspect_error = abs((width / ref_width) / (height / ref_height) - 1)
+        if aspect_error > ASPECT_RATIO_TOLERANCE:
+            return (
+                f"目前可視區 {self.viewport} 與校準尺寸 {self.expect_size} 的長寬比"
+                f"相差 {aspect_error:.2%}，超過 {ASPECT_RATIO_TOLERANCE:.0%}"
+            )
+        return None
+
+    def _coordinate_inset(self, scale: float) -> tuple[float, float]:
+        if not self.scale_to_window or self.expect_size is None:
+            return 0.0, 0.0
+        width, height = self.viewport
+        ref_width, ref_height = self.expect_size
+        return (width - ref_width * scale) / 2, (height - ref_height * scale) / 2
+
     def is_foreground(self) -> bool:
         return self._hwnd is not None and win32gui.GetForegroundWindow() == self._hwnd
 
@@ -274,7 +318,21 @@ class GameWindow:
         return activate(self._hwnd)
 
     def to_absolute(self, x: float, y: float) -> tuple[int, int]:
-        return self._origin[0] + int(x), self._origin[1] + int(y)
+        if not self.scale_to_window:
+            return self._origin[0] + int(x), self._origin[1] + int(y)
+        scale = self.coordinate_scale
+        inset_x, inset_y = self._coordinate_inset(scale)
+        return (
+            self._origin[0] + round(x * scale + inset_x),
+            self._origin[1] + round(y * scale + inset_y),
+        )
 
     def to_relative(self, x: float, y: float) -> tuple[int, int]:
-        return int(x) - self._origin[0], int(y) - self._origin[1]
+        if not self.scale_to_window:
+            return int(x) - self._origin[0], int(y) - self._origin[1]
+        scale = self.coordinate_scale
+        inset_x, inset_y = self._coordinate_inset(scale)
+        return (
+            round((x - self._origin[0] - inset_x) / scale),
+            round((y - self._origin[1] - inset_y) / scale),
+        )

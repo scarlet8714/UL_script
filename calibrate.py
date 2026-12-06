@@ -23,7 +23,7 @@ import win32api
 import win32con
 import win32gui
 
-from detect import format_color
+from detect import format_color, probe_origin
 from screen import ScreenGrabber
 from win import GameWindow, WindowNotFound, list_windows
 
@@ -40,6 +40,8 @@ def load_window_settings(config_path: Path, overrides: dict):
         settings["class_name"] = data.get("window_class", "")
         settings["process"] = data.get("window_process", "")
         settings["min_size"] = data.get("min_window_size", [1, 1]) or [1, 1]
+        settings["expect_size"] = data.get("expect_size")
+        settings["scale_to_window"] = bool(data.get("scale_to_window", False))
     for key in list(settings):
         if overrides.get(key):
             settings[key] = overrides[key]
@@ -51,11 +53,6 @@ def read_line(prompt: str) -> str:
         return input(prompt).strip()
     except EOFError:
         return ""
-
-
-def cursor_box(x: int, y: int, size: int) -> tuple[int, int]:
-    half = size // 2
-    return x - half, y - half
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,15 +79,20 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
     offset = [int(v) for v in settings["offset"]]
-    window = GameWindow(
-        str(settings["title"]),
-        (offset[0], offset[1]),
-        class_name=str(settings["class_name"]),
-        process=str(settings["process"]),
-        min_size=(int(settings["min_size"][0]), int(settings["min_size"][1])),
-    )
     try:
+        window = GameWindow(
+            str(settings["title"]),
+            (offset[0], offset[1]),
+            class_name=str(settings["class_name"]),
+            process=str(settings["process"]),
+            min_size=(int(settings["min_size"][0]), int(settings["min_size"][1])),
+            expect_size=settings.get("expect_size"),
+            scale_to_window=settings.get("scale_to_window", False),
+        )
         window.require()
+    except ValueError as exc:
+        print(f"設定檔錯誤: {exc}", file=sys.stderr)
+        return 2
     except WindowNotFound:
         print("找不到視窗，目前可見視窗如下：", file=sys.stderr)
         for info in list_windows():
@@ -104,6 +106,9 @@ def main(argv: list[str] | None = None) -> int:
             "或用命令列參數覆蓋。",
             file=sys.stderr,
         )
+        return 2
+    if window.scale_to_window and (message := window.viewport_error()):
+        print(message, file=sys.stderr)
         return 2
 
     grabber = ScreenGrabber()
@@ -119,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"視窗 client 原點 {window.origin}  尺寸 {window.size}  可視區 {window.viewport}")
     print(f"origin_offset 目前為 {offset}（原點 = client 原點 + origin_offset）")
+    if window.scale_to_window:
+        print(f"記錄座標以 {window.expect_size} 為基準，座標倍率 {window.coordinate_scale:.2%}")
     print("\n操作：滑鼠移到目標上，然後按")
     print("  Enter = 記錄點擊（跑到這個座標並點下去）")
     print("  a     = 插入『游標移開』步驟（讓 tooltip 消失用，會移到螢幕最上方）")
@@ -137,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         while running:
             abs_x, abs_y = win32api.GetCursorPos()
             rel_x, rel_y = window.to_relative(abs_x, abs_y)
-            color = _capture(grabber, abs_x, abs_y, args.box)
+            probe = {"probe": [rel_x, rel_y, args.box, args.box]}
+            color = grabber.probe(*probe_origin(window, probe))
             covered = win32gui.GetAncestor(
                 win32gui.WindowFromPoint((abs_x, abs_y)), win32con.GA_ROOT
             )
@@ -258,11 +266,6 @@ def main(argv: list[str] | None = None) -> int:
 
 def _show(entry: dict) -> None:
     print(f"\n  已記錄: {json.dumps(entry, ensure_ascii=False)}")
-
-
-def _capture(grabber: ScreenGrabber, x: int, y: int, box: int):
-    left, top = cursor_box(x, y, box)
-    return grabber.probe(left, top, box, box)
 
 
 if __name__ == "__main__":

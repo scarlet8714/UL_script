@@ -26,7 +26,7 @@ dpi.enable()
 import pyautogui
 
 from detect import format_color
-from flow import Aborted, FlowRunner, StepFailed, hover_point
+from flow import Aborted, FlowRunner, StepFailed, hover_point, resolve_interrupt
 from hotkey import KeyWatcher, parse_vk
 from logger import Logger, error
 from screen import ScreenGrabber
@@ -75,6 +75,8 @@ def build_window(config: dict, args) -> GameWindow:
         process=str(process),
         min_size=(int(min_size[0]), int(min_size[1])),
         hwnd=args.hwnd or config.get("window_hwnd"),
+        expect_size=config.get("expect_size"),
+        scale_to_window=bool(config.get("scale_to_window", False)),
     )
 
 
@@ -151,25 +153,29 @@ def cmd_check(window: GameWindow, grabber: ScreenGrabber, config: dict) -> int:
                     f"diff={spec.get('diff', 3)}, 上限 {spec.get('timeout', 30)}s) "
                     f"-> 不需指定顏色"
                 )
-                interrupt = spec.get("interrupt", {})
-                probes = interrupt.get("when", [])
-                if probes:
-                    hits = sum(condition_met(grabber, window, probe) for probe in probes)
-                    print(f"   例外「{interrupt['name']}」探測點命中 {hits}/{len(probes)}")
-                continue
-            point_x, point_y, box_w, box_h = (int(v) for v in spec["probe"])
-            left, top, width, height = probe_origin(window, spec)
-            actual = grabber.probe(left, top, width, height)
-            expected = parse_color(spec["expect"])
-            hit = evaluate(actual, spec)
-            diff = color_diff(actual, expected)
-            print(
-                f"{index}. {step.get('name', '?')}\n"
-                f"   probe=({point_x},{point_y},{box_w},{box_h}) mode={mode} "
-                f"期望={format_color(expected)} "
-                f"現在={format_color(actual)} 差={diff} -> "
-                f"{'命中（條件已成立）' if hit else '未命中'}"
-            )
+            else:
+                point_x, point_y, box_w, box_h = (int(v) for v in spec["probe"])
+                left, top, width, height = probe_origin(window, spec)
+                actual = grabber.probe(left, top, width, height)
+                expected = parse_color(spec["expect"])
+                hit = evaluate(actual, spec)
+                diff = color_diff(actual, expected)
+                print(
+                    f"{index}. {step.get('name', '?')}\n"
+                    f"   probe=({point_x},{point_y},{box_w},{box_h}) mode={mode} "
+                    f"期望={format_color(expected)} "
+                    f"現在={format_color(actual)} 差={diff} -> "
+                    f"{'命中（條件已成立）' if hit else '未命中'}"
+                )
+            try:
+                interrupt = resolve_interrupt(config, spec)
+            except StepFailed as exc:
+                error(str(exc))
+                return 1
+            probes = interrupt.get("when", [])
+            if probes:
+                hits = sum(condition_met(grabber, window, probe) for probe in probes)
+                print(f"   例外「{interrupt['name']}」探測點命中 {hits}/{len(probes)}")
     return 0
 
 
@@ -178,6 +184,10 @@ def cmd_info(window: GameWindow) -> int:
     print(f"視窗句柄 0x{window.hwnd:X}")
     print(f"client 尺寸 {window.size}  origin_offset {list(window.offset)}")
     print(f"遊戲可視區原點 {window.origin}  尺寸 {window.viewport}")
+    if window.expect_size is not None:
+        print(f"校準尺寸 {window.expect_size}  座標倍率 {window.coordinate_scale:.2%}")
+    if message := window.viewport_error():
+        print(message)
     print(f"DPI awareness: {dpi.status()} (ctx={dpi.thread_context()})")
     return 0
 
@@ -222,14 +232,12 @@ def cmd_run(args, config: dict, window: GameWindow, grabber: ScreenGrabber, log:
         runner.run_steps(config.get("once_steps", []), "開場步驟")
         while not stop_event.is_set():
             executed += 1
-            try:
-                runner.run_round(executed)
-            except StepFailed as exc:
-                log.banner(f"中止：{exc}")
-                status = 1
-                break
+            runner.run_round(executed)
             if limit and executed >= limit:
                 break
+    except StepFailed as exc:
+        log.banner(f"中止：{exc}")
+        status = 1
     except Aborted:
         pass
     except KeyboardInterrupt:
@@ -248,11 +256,11 @@ def main(argv: list[str] | None = None) -> int:
         description="回合制固定流程自動點擊工具（以條件取代固定等待）",
     )
     parser.add_argument(
-        "mode", nargs="?", choices=("surrender",), default="surrender",
-        help="執行模式，預設為 surrender",
+        "mode", nargs="?", choices=("surrender", "winner"), default="surrender",
+        help="surrender 為投降方（預設），winner 為勝利方",
     )
     parser.add_argument("--config", default=str(BASE_DIR / "config.json"))
-    parser.add_argument("--steps", help="直接使用校準產生的步驟檔，覆蓋 config.json 的 steps")
+    parser.add_argument("--steps", help="使用校準產生的步驟檔，覆蓋目前模式的每輪步驟")
     parser.add_argument("--title", help="覆蓋設定檔的 window_title")
     parser.add_argument("--klass", help="覆蓋設定檔的 window_class")
     parser.add_argument("--process", help="覆蓋設定檔的 window_process")
@@ -279,13 +287,26 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(Path(args.config))
+        if args.mode == "winner":
+            winner = config.get("winner", {})
+            if not isinstance(winner, dict):
+                raise ValueError("winner 必須是物件")
+            config["steps"] = winner.get("steps", [])
+            config["once_steps"] = winner.get("once_steps", [])
         if args.steps:
             config["steps"] = load_steps(Path(args.steps))
+        elif "post_battle_steps" in config:
+            config["steps"] = config["steps"] + config["post_battle_steps"]
+        needs_steps = not args.info and (args.check or not (args.probe or args.shot))
+        if args.mode == "winner" and needs_steps:
+            steps = config["steps"]
+            if not isinstance(steps, list) or not steps:
+                raise ValueError("缺少勝利方步驟，請設定 winner.steps、post_battle_steps 或用 --steps 指定步驟檔")
+        window = build_window(config, args)
     except Exception as exc:
         error(f"設定檔錯誤: {exc}")
         return 2
 
-    window = build_window(config, args)
     grabber = ScreenGrabber()
     try:
         try:
@@ -298,6 +319,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.info:
             return cmd_info(window)
+        if window.scale_to_window and (args.check or args.probe):
+            if message := window.viewport_error():
+                error(message)
+                return 2
         if args.check:
             return cmd_check(window, grabber, config)
         if args.probe:
@@ -305,6 +330,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.shot:
             return cmd_shot(window, grabber, args.shot)
 
+        if message := window.viewport_error():
+            error(message)
+            return 1
         with Logger(BASE_DIR / "log") as log:
             return cmd_run(args, config, window, grabber, log)
     finally:

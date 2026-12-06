@@ -38,6 +38,22 @@ class StepInterrupted(StepFailed):
         self.interrupt = interrupt
 
 
+def resolve_interrupt(config: dict, spec: dict) -> dict:
+    interrupt = spec.get("interrupt") or {}
+    if isinstance(interrupt, str):
+        reference, overrides = interrupt, {}
+    else:
+        overrides = dict(interrupt)
+        reference = overrides.pop("use", None)
+        if reference is None:
+            return interrupt
+    try:
+        original = config.get("interrupts", {})[reference]
+    except KeyError as exc:
+        raise StepFailed(f"找不到等待例外「{reference}」") from exc
+    return original | overrides if overrides else original
+
+
 def interruptible_sleep(duration: float, stop_event, clock=time.monotonic, sleeper=time.sleep) -> None:
     end = clock() + duration
     while clock() < end:
@@ -129,7 +145,6 @@ class FlowRunner:
         self.wait_only = wait_only
         self.activate_window = activate_window
         self.shot_each_step = shot_each_step
-        self._enter_distance = 30
         self.defaults = config.get("defaults", {}) or {}
         self._last_click = 0.0
         self.capture_dir = None
@@ -154,12 +169,8 @@ class FlowRunner:
     def _verify_window(self) -> None:
         if not self.window.refresh():
             raise StepFailed("遊戲視窗消失，重新定位失敗")
-        expect = self.config.get("expect_size")
-        if expect and list(self.window.viewport) != [int(v) for v in expect]:
-            raise StepFailed(
-                f"可視區尺寸不符: 目前 {self.window.viewport}，預期 {tuple(expect)}"
-                f"（檢查視窗大小、瀏覽器縮放與 origin_offset）"
-            )
+        if message := self.window.viewport_error():
+            raise StepFailed(message)
         if not self.activate_window:
             return
         if self.window.is_foreground():
@@ -170,13 +181,20 @@ class FlowRunner:
             )
         interruptible_sleep(0.3, self.stop_event)
 
+    def _verify_placement(self) -> None:
+        before = self.window.hwnd, self.window.origin, self.window.viewport
+        if not self.window.refresh():
+            raise StepFailed("遊戲視窗消失，重新定位失敗")
+        if before != (self.window.hwnd, self.window.origin, self.window.viewport):
+            raise StepFailed("執行中遊戲視窗的位置或尺寸已變更，請重新執行")
+
     def _hover_point(self, step: dict) -> tuple[int, int] | None:
         return hover_point(step)
 
     def _move_pointer(self, point: tuple[int, int]) -> None:
         abs_x, abs_y = self.window.to_absolute(point[0], point[1])
-        self._enter_distance = float(self.config.get("enter_distance", 30))
-        pyautogui.moveTo(abs_x - self._enter_distance, abs_y, duration=0.02)
+        enter_distance = float(self.config.get("enter_distance", 30))
+        pyautogui.moveTo(abs_x - enter_distance * self.window.coordinate_scale, abs_y, duration=0.02)
         pyautogui.moveTo(abs_x, abs_y, duration=0.02)
 
     def _run_wait(self, spec: dict, label: str, hover: tuple[int, int] | None = None) -> None:
@@ -194,33 +212,24 @@ class FlowRunner:
 
         started = time.monotonic()
         mode = str(spec.get("mode", "match")).lower()
+        interrupt = resolve_interrupt(self.config, spec)
+        probes = interrupt.get("when", [])
+
+        def interrupt_matches():
+            return all(condition_met(self.grabber, self.window, probe) for probe in probes)
+
+        check_interrupt = interrupt_matches if probes else None
         try:
             if mode == "stable":
-                interrupt = spec.get("interrupt", {})
-                probes = interrupt.get("when", [])
-
-                def interrupt_matches():
-                    return all(condition_met(self.grabber, self.window, probe) for probe in probes)
-
-                delta = wait_stable(
+                result = wait_stable(
                     self.grabber, self.window, spec, self.stop_event,
-                    interrupt_matches=interrupt_matches if probes else None,
+                    interrupt_matches=check_interrupt,
                 )
-                if delta is None:
-                    self.log.log(f"  偵測到「{interrupt['name']}」")
-                    raise StepInterrupted(interrupt)
-                self.log.detail(
-                    f"畫面已靜止 (Δ={delta:.2f}, 用時 "
-                    f"{time.monotonic() - started:.2f}s)"
+            else:
+                result = wait_for(
+                    self.grabber, self.window, spec, self.stop_event,
+                    on_poll=on_poll, interrupt_matches=check_interrupt,
                 )
-                return
-            wait_for(
-                self.grabber,
-                self.window,
-                spec,
-                self.stop_event,
-                on_poll=on_poll,
-            )
         except WaitAborted:
             raise Aborted
         except WaitTimeout:
@@ -237,9 +246,19 @@ class FlowRunner:
             if shot:
                 message += f"\n           截圖: {shot}"
             raise StepFailed(message)
-        self.log.detail(f"條件命中 ({time.monotonic() - started:.2f}s)")
+        if result is None:
+            self.log.log(f"  偵測到「{interrupt['name']}」")
+            raise StepInterrupted(interrupt)
+        elapsed = time.monotonic() - started
+        if mode == "stable":
+            self.log.detail(f"畫面已靜止 (Δ={result:.2f}, 用時 {elapsed:.2f}s)")
+        else:
+            self.log.detail(f"條件命中 ({elapsed:.2f}s)")
 
     def _run_click(self, target: dict, label: str) -> None:
+        if self.stop_event.is_set():
+            raise Aborted
+        self._verify_placement()
         point = [int(v) for v in target["point"]]
         if len(point) != 2:
             raise StepFailed(f"步驟「{label}」的 click 必須是 [x, y]: {target['point']!r}")
@@ -296,6 +315,7 @@ class FlowRunner:
         self.log.detail("點擊後已確認畫面變化")
 
     def run_step(self, step: dict, index: int, total: int, next_step: dict | None = None) -> None:
+        self._verify_placement()
         label = str(step.get("name") or f"step_{index + 1}")
         self.log.log(f"  ({index + 1}/{total}) {label}")
         if self.shot_each_step:
@@ -368,6 +388,11 @@ class FlowRunner:
                 f"盯著區域 {check['region']}，偵測變化後就去下一個按鈕"
             )
         for attempt in range(1, times + 1):
+            if attempt > 1 and probes and all(
+                condition_met(self.grabber, self.window, spec) for spec in probes
+            ):
+                self.log.detail(f"畫面已在重試前切換，停止重試（共點擊 {attempt - 1} 次）")
+                return
             self._run_click(click, label)
             changed = check is None
             deadline = time.monotonic() + interval
@@ -392,17 +417,22 @@ class FlowRunner:
                 if next_hover is not None and not self.wait_only:
                     self._move_pointer(next_hover)
                     interruptible_sleep(hover_settle, self.stop_event)
-                if not all(
-                    condition_met(self.grabber, self.window, s) for s in probes
-                ):
-                    if attempt < times:
-                        self.log.detail(
-                            f"區域有變化但下一個按鈕還沒出現，再點一次（第 {attempt} 次）"
-                        )
-                        interruptible_sleep(settle, self.stop_event)
-                        continue
-                    self.log.detail("下一個按鈕仍未出現，交由下一步等待判定")
+                while not all(condition_met(self.grabber, self.window, spec) for spec in probes):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    interruptible_sleep(min(0.15, remaining), self.stop_event)
+                else:
+                    self.log.detail(
+                        f"確認下一個畫面已出現，停止重試（第 {attempt} 次點擊）"
+                    )
                     return
+                if attempt < times:
+                    self.log.detail(f"等待畫面變化逾時，再點一次（第 {attempt} 次）")
+                    interruptible_sleep(settle, self.stop_event)
+                    continue
+                self.log.detail("仍未偵測到畫面變化，交由下一步等待判定")
+                return
             self.log.detail(
                 f"確認下一個畫面已出現，停止重試（第 {attempt} 次點擊）"
             )

@@ -1,11 +1,11 @@
 {
-  "_座標": "所有座標都是相對「遊戲可視區左上角」，可視區 = 視窗 client 區左上角 + origin_offset。",
+  "_座標": "點擊及取色座標以 expect_size 的可視區為基準。實際可視區原點 = 視窗 client 區左上角 + origin_offset。",
   "_定位": "視窗類別是 Chrome_WidgetWin_1（Electron），跟 Edge / OpenCode 相同，所以務必用 window_process 限定（行程名 'UNLIGHT Revive.exe' 中間有空格）。",
-  "_前置": "遊戲視窗保持固定大小並在前景；可視區尺寸一變就中止（expect_size）。",
+  "_前置": "遊戲視窗保持在前景，執行中請維持視窗位置與大小。",
   "_錄製方式A": "校準時按 b：自動產生「等這個顏色出現 -> 點這個位置」，適合按鈕只在该畫面出現的情況（例如投降鈕）。",
   "_錄製方式B": "兩步驟節奏：滑鼠移到按鈕按 Enter（只記跑座標+點擊），再按 s（記錄等畫面靜止）作結。適合流程固定、只要等動畫跑完的情況。",
   "_三種等待": "1) 等某個顏色出現(mode=match) 2) 等某個顏色消失(mode=differ) 3) 等畫面靜止(mode=stable，不需要挑顏色)",
-  "_其他欄位": "delay=固定延遲秒數；settle=點擊後停頓；jitter=點擊座標隨機±N；timeout=該步等待上限；expect_size 填 [寬,高] 可鎖死可視區尺寸。",
+  "_其他欄位": "delay=固定延遲秒數；settle=點擊後停頓；jitter=點擊座標隨機±N；timeout=該步等待上限；expect_size 為校準尺寸，scale_to_window 啟用等比例座標換算。",
   "_使用": "python calibrate.py 錄製 -> python main.py --dry-run 演練 -> python main.py 執行，F8 或滑鼠推左上角中止。",
   "window_title": "",
   "window_class": "Chrome_WidgetWin_1",
@@ -23,6 +23,7 @@
     952,
     849
   ],
+  "scale_to_window": true,
   "activate_window": true,
   "defaults": {
     "jitter": 2,
@@ -31,7 +32,130 @@
     "interval": 0.1,
     "tolerance": 8
   },
+  "interrupts": {
+    "ap_shortage": {
+      "name": "AP 不足",
+      "restart_round": true,
+      "when": [
+        { "probe": [414, 382, 8, 8], "expect": "EFEFEF" },
+        { "probe": [453, 418, 4, 4], "expect": "A19690" },
+        { "probe": [469, 414, 4, 4], "expect": "B3AAA4" }
+      ],
+      "steps": [
+        {
+          "name": "關閉 AP 不足提示",
+          "click": { "point": [476, 459], "jitter": 0 },
+          "settle": 1.0
+        },
+        {
+          "name": "開啟 ITEM",
+          "click": { "point": [918, 738], "jitter": 0 },
+          "settle": 1.0
+        },
+        {
+          "name": "選擇最上方的體力罐",
+          "click": { "point": [840, 390], "jitter": 0 },
+          "settle": 1.0
+        },
+        {
+          "name": "使用體力罐",
+          "click": { "point": [710, 740], "jitter": 0 },
+          "settle": 1.0
+        },
+        {
+          "name": "關閉 ITEM",
+          "click": { "point": [918, 738], "jitter": 0 },
+          "settle": 1.0
+        }
+      ]
+    }
+  },
   "once_steps": [],
+  "winner": {
+    "steps": [
+      {
+        "name": "等待並選擇第一個房間",
+        "wait": {
+          "probe": [160, 103, 8, 8],
+          "expect": "9B9DA3",
+          "timeout": 60
+        },
+        "click": { "point": [230, 90], "jitter": 0 },
+        "settle": 0.3
+      },
+      {
+        "name": "進入房間",
+        "wait": {
+          "probe": [604, 367, 8, 8],
+          "expect": "534E59",
+          "timeout": 60
+        },
+        "click": { "point": [549, 367], "jitter": 0 },
+        "settle": 0.3
+      },
+      {
+        "name": "確認對手投降",
+        "wait": {
+          "probe": [473, 428, 96, 17],
+          "expect": "6C5B51",
+          "tolerance": 8,
+          "timeout": 60,
+          "interrupt": {
+            "use": "ap_shortage",
+            "when": [
+              { "probe": [415, 382, 16, 12], "expect": "EFEFEF" },
+              { "probe": [472, 416, 88, 20], "expect": "5F4C41" },
+              { "probe": [476, 432, 66, 10], "expect": "442E21" },
+              { "probe": [392, 542, 10, 10], "expect": "8B81EE", "tolerance": 16 }
+            ]
+          }
+        },
+        "click": { "point": [476, 477], "jitter": 0 },
+        "settle": 1.0
+      },
+      {
+        "name": "確認勝利結算",
+        "wait": [
+          { "probe": [485, 311, 70, 48], "expect": "242367", "timeout": 60 },
+          { "probe": [876, 780, 29, 13], "expect": "454343", "timeout": 60 }
+        ],
+        "click": { "point": [836, 776], "jitter": 0 },
+        "settle": 1.0
+      },
+      {
+        "name": "得到卡片",
+        "wait": [
+          { "probe": [390, 233, 88, 25], "expect": "434139", "timeout": 60 },
+          {
+            "mode": "stable",
+            "region": [562, 237, 68, 24],
+            "quiet": 2.5,
+            "min_wait": 2.0,
+            "diff": 3,
+            "timeout": 60
+          },
+          { "probe": [390, 233, 88, 25], "expect": "434139", "timeout": 60 }
+        ],
+        "click": { "point": [562, 237], "jitter": 0 },
+        "settle": 1.0,
+        "repeat": {
+          "times": 4,
+          "interval": 1.2,
+          "settle": 0.4,
+          "expect": { "probe": [390, 233, 88, 25], "expect": "434139", "mode": "differ" }
+        }
+      },
+      {
+        "name": "確認領卡並返回大廳",
+        "wait": [
+          { "probe": [476, 202, 88, 14], "expect": "6C6A6A", "timeout": 60 },
+          { "probe": [876, 780, 29, 13], "expect": "454343", "timeout": 60 }
+        ],
+        "click": { "point": [836, 776], "jitter": 0 },
+        "settle": 1.0
+      }
+    ]
+  },
   "steps": [
     {
       "name": "開房（創建對戰室）",
@@ -98,42 +222,7 @@
         "diff": 3,
         "timeout": 90,
         "min_wait": 2.0,
-        "interrupt": {
-          "name": "AP 不足",
-          "restart_round": true,
-          "when": [
-            { "probe": [414, 382, 8, 8], "expect": "EFEFEF" },
-            { "probe": [453, 418, 4, 4], "expect": "A19690" },
-            { "probe": [469, 414, 4, 4], "expect": "B3AAA4" }
-          ],
-          "steps": [
-            {
-              "name": "關閉 AP 不足提示",
-              "click": { "point": [476, 459], "jitter": 0 },
-              "settle": 1.0
-            },
-            {
-              "name": "開啟 ITEM",
-              "click": { "point": [918, 738], "jitter": 0 },
-              "settle": 1.0
-            },
-            {
-              "name": "選擇最上方的古代妙藥",
-              "click": { "point": [840, 390], "jitter": 0 },
-              "settle": 1.0
-            },
-            {
-              "name": "使用一瓶古代妙藥",
-              "click": { "point": [710, 740], "jitter": 0 },
-              "settle": 1.0
-            },
-            {
-              "name": "關閉 ITEM",
-              "click": { "point": [918, 738], "jitter": 0 },
-              "settle": 1.0
-            }
-          ]
-        }
+        "interrupt": "ap_shortage"
       }
     },
     {
