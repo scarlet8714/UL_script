@@ -1,0 +1,295 @@
+{
+  "_座標": "所有座標都是相對「遊戲可視區左上角」，可視區 = 視窗 client 區左上角 + origin_offset。",
+  "_定位": "視窗類別是 Chrome_WidgetWin_1（Electron），跟 Edge / OpenCode 相同，所以務必用 window_process 限定（行程名 'UNLIGHT Revive.exe' 中間有空格）。",
+  "_前置": "遊戲視窗保持固定大小並在前景；可視區尺寸一變就中止（expect_size）。",
+  "_錄製方式A": "校準時按 b：自動產生「等這個顏色出現 -> 點這個位置」，適合按鈕只在该畫面出現的情況（例如投降鈕）。",
+  "_錄製方式B": "兩步驟節奏：滑鼠移到按鈕按 Enter（只記跑座標+點擊），再按 s（記錄等畫面靜止）作結。適合流程固定、只要等動畫跑完的情況。",
+  "_三種等待": "1) 等某個顏色出現(mode=match) 2) 等某個顏色消失(mode=differ) 3) 等畫面靜止(mode=stable，不需要挑顏色)",
+  "_其他欄位": "delay=固定延遲秒數；settle=點擊後停頓；jitter=點擊座標隨機±N；timeout=該步等待上限；expect_size 填 [寬,高] 可鎖死可視區尺寸。",
+  "_使用": "python calibrate.py 錄製 -> python main.py --dry-run 演練 -> python main.py 執行，F8 或滑鼠推左上角中止。",
+  "window_title": "",
+  "window_class": "Chrome_WidgetWin_1",
+  "window_process": "UNLIGHT Revive.exe",
+  "window_hwnd": null,
+  "min_window_size": [
+    600,
+    400
+  ],
+  "origin_offset": [
+    0,
+    0
+  ],
+  "expect_size": [
+    952,
+    849
+  ],
+  "activate_window": true,
+  "defaults": {
+    "jitter": 2,
+    "settle": 0.15,
+    "timeout": 30,
+    "interval": 0.1,
+    "tolerance": 8
+  },
+  "once_steps": [],
+  "steps": [
+    {
+      "name": "開房（創建對戰室）",
+      "wait": {
+        "probe": [
+          371,
+          545,
+          8,
+          8
+        ],
+        "expect": "A0A8B8",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        371,
+        545
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "限制朋友",
+      "wait": {
+        "probe": [
+          450,
+          400,
+          8,
+          8
+        ],
+        "expect": "442E21",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        450,
+        400
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "確認創建",
+      "wait": {
+        "probe": [
+          418,
+          542,
+          8,
+          8
+        ],
+        "expect": "B9B2AE",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        418,
+        542
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "等對戰動畫跑完（避免點擊被動畫吞掉）",
+      "wait": {
+        "mode": "stable",
+        "quiet": 2.5,
+        "diff": 3,
+        "timeout": 90,
+        "min_wait": 2.0,
+        "interrupt": {
+          "name": "AP 不足",
+          "restart_round": true,
+          "when": [
+            { "probe": [414, 382, 8, 8], "expect": "EFEFEF" },
+            { "probe": [453, 418, 4, 4], "expect": "A19690" },
+            { "probe": [469, 414, 4, 4], "expect": "B3AAA4" }
+          ],
+          "steps": [
+            {
+              "name": "關閉 AP 不足提示",
+              "click": { "point": [476, 459], "jitter": 0 },
+              "settle": 1.0
+            },
+            {
+              "name": "開啟 ITEM",
+              "click": { "point": [918, 738], "jitter": 0 },
+              "settle": 1.0
+            },
+            {
+              "name": "選擇最上方的古代妙藥",
+              "click": { "point": [840, 390], "jitter": 0 },
+              "settle": 1.0
+            },
+            {
+              "name": "使用一瓶古代妙藥",
+              "click": { "point": [710, 740], "jitter": 0 },
+              "settle": 1.0
+            },
+            {
+              "name": "關閉 ITEM",
+              "click": { "point": [918, 738], "jitter": 0 },
+              "settle": 1.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "開啟 MENU",
+      "wait": {
+        "probe": [
+          914,
+          127,
+          8,
+          8
+        ],
+        "expect": "858585",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        914,
+        127
+      ],
+      "settle": 0.3,
+      "repeat": {
+        "times": 6,
+        "interval": 1.0,
+        "settle": 0.4,
+        "check": {
+          "region": [
+            847,
+            145,
+            80,
+            60
+          ],
+          "diff": 4
+        }
+      }
+    },
+    {
+      "name": "投降",
+      "wait": {
+        "probe": [
+          847,
+          145,
+          8,
+          8
+        ],
+        "expect": "C3C3C4",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        847,
+        145
+      ],
+      "settle": 0.3,
+      "repeat": {
+        "times": 4,
+        "interval": 1.2,
+        "settle": 0.4
+      }
+    },
+    {
+      "name": "投降後畫面 6",
+      "wait": {
+        "probe": [
+          422,
+          467,
+          8,
+          8
+        ],
+        "expect": "85817E",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        422,
+        467
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "投降後畫面 7",
+      "wait": {
+        "probe": [
+          465,
+          477,
+          8,
+          8
+        ],
+        "expect": "8F8A88",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        465,
+        477
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "結算畫面 8",
+      "wait": {
+        "probe": [
+          830,
+          784,
+          8,
+          8
+        ],
+        "expect": "A08E87",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        830,
+        784
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "結算畫面 9",
+      "wait": {
+        "probe": [
+          581,
+          248,
+          8,
+          8
+        ],
+        "expect": "75662C",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        581,
+        248
+      ],
+      "settle": 0.3
+    },
+    {
+      "name": "返回大廳",
+      "wait": {
+        "probe": [
+          829,
+          788,
+          8,
+          8
+        ],
+        "expect": "826D65",
+        "timeout": 60,
+        "mode": "match"
+      },
+      "click": [
+        829,
+        788
+      ],
+      "settle": 0.3
+    }
+  ],
+  "_away": "away=top 代表點擊前先把游標移到螢幕最上方，讓 tooltip 消失再點；可用 top/bottom/left/right/outside-top 或 [x,y]（相對座標）。",
+  "_repeat": "repeat: 點擊後重複點，times=最多幾次、interval=每次間隔秒。check.region=[x,y,w,h]（以該點為中心的矩形，相對可視區）會先取基準色，偵測到變化後就去下一個按鈕確認，出現就停止重試。",
+  "_enter": "enter_distance=30：滑鼠會先往左移 30px 再移回按鈕，強制觸發 canvas 的 hover enter 事件，否則要靠人動滑鼠才會亮。"
+}
