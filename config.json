@@ -1,5 +1,5 @@
 {
-  "_座標": "點擊及取色座標以 expect_size 的可視區為基準。實際可視區原點 = 視窗 client 區左上角 + origin_offset。",
+  "_座標": "點擊及取色以 expect_size 為基準。unscaled_sizes 內的尺寸直接用基準座標和取色框。實際可視區原點 = 視窗 client 區左上角 + origin_offset。",
   "_定位": "視窗類別是 Chrome_WidgetWin_1（Electron），跟 Edge / OpenCode 相同，所以務必用 window_process 限定（行程名 'UNLIGHT Revive.exe' 中間有空格）。",
   "_前置": "遊戲視窗保持在前景，執行中請維持視窗位置與大小。",
   "_錄製方式A": "校準時按 b：自動產生「等這個顏色出現 -> 點這個位置」，適合按鈕只在该畫面出現的情況（例如投降鈕）。",
@@ -24,6 +24,10 @@
     849
   ],
   "scale_to_window": true,
+  "unscaled_sizes": [
+    [952, 849],
+    [952, 848]
+  ],
   "activate_window": true,
   "defaults": {
     "jitter": 2,
@@ -42,9 +46,10 @@
       "name": "AP 不足",
       "restart_round": true,
       "when": [
-        { "probe": [414, 382, 8, 8], "expect": "EFEFEF" },
-        { "probe": [453, 418, 4, 4], "expect": "A19690" },
-        { "probe": [469, 414, 4, 4], "expect": "B3AAA4" }
+        { "probe": [415, 382, 16, 12], "expect": "EFEFEF" },
+        { "probe": [472, 416, 88, 20], "expect": "5F4C41" },
+        { "probe": [476, 432, 66, 10], "expect": "442E21" },
+        { "probe": [392, 542, 10, 10], "expect": "8B81EE", "tolerance": 16 }
       ],
       "steps": [
         {
@@ -332,6 +337,7 @@
           8
         ],
         "expect": "85817E",
+        "tolerance": 8,
         "timeout": 60,
         "mode": "match"
       },
@@ -343,17 +349,11 @@
     {
       "name": "投降後畫面 7",
       "confirmation": true,
-      "wait": {
-        "probe": [
-          465,
-          477,
-          8,
-          8
-        ],
-        "expect": "8F8A88",
-        "timeout": 60,
-        "mode": "match"
-      },
+      "wait": [
+        { "probe": [490, 365, 40, 14], "expect": "E6E6E6", "timeout": 60 },
+        { "probe": [476, 406, 110, 18], "expect": "655349", "timeout": 60 },
+        { "probe": [476, 426, 110, 18], "expect": "645247", "timeout": 60 }
+      ],
       "click": [
         465,
         477
@@ -369,6 +369,7 @@
           8
         ],
         "expect": "A08E87",
+        "tolerance": 8,
         "timeout": 60,
         "mode": "match"
       },

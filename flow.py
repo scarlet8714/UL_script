@@ -204,7 +204,9 @@ class FlowRunner:
         pyautogui.moveTo(abs_x - enter_distance * self.window.coordinate_scale, abs_y, duration=0.02)
         pyautogui.moveTo(abs_x, abs_y, duration=0.02)
 
-    def _run_wait(self, spec: dict, label: str, hover: tuple[int, int] | None = None) -> None:
+    def _run_wait(
+        self, spec: dict, label: str, hover: tuple[int, int] | None = None, *, required_probes=()
+    ) -> None:
         polls = {"count": 0, "last": None}
 
         def on_poll(actual):
@@ -248,6 +250,7 @@ class FlowRunner:
                 result = wait_for(
                     self.grabber, self.window, spec, self.stop_event,
                     on_poll=on_poll, interrupt_matches=check_interrupt,
+                    required_probes=required_probes,
                 )
         except WaitAborted:
             raise Aborted
@@ -364,23 +367,35 @@ class FlowRunner:
         click = _click_target(step)
         confirmation = self.defaults.get("confirmation") if step.get("confirmation") else None
         if confirmation is not None:
-            probes = waits_of(step)
-            if len(probes) != 1 or str(probes[0].get("mode", "match")).lower() != "match":
-                raise StepFailed(f"步驟「{label}」的共用確認流程需要一個 match 探測點")
-            ready = probes[0]
+            confirmation_probes = waits_of(step)
+            if not confirmation_probes or any(
+                str(probe.get("mode", "match")).lower() not in ("match", "same", "equals")
+                for probe in confirmation_probes
+            ):
+                raise StepFailed(f"步驟「{label}」的共用確認流程需要 match 探測點")
         if waits is not None:
             specs = waits if isinstance(waits, list) else [waits]
             for position, spec in enumerate(specs):
                 if position:
                     self.log.detail("附加條件")
-                if confirmation is not None and spec is ready:
-                    spec = spec | {"hold": confirmation["hold"]}
-                self._run_wait(spec, label, hover)
+                if confirmation is not None and spec is confirmation_probes[-1]:
+                    self._run_wait(
+                        spec | {"hold": confirmation["hold"]}, label, hover,
+                        required_probes=confirmation_probes[:-1],
+                    )
+                else:
+                    self._run_wait(spec, label, hover)
         repeat = step.get("repeat") if isinstance(step.get("repeat"), dict) else None
         if confirmation is not None and click is not None and not (self.dry_run or self.wait_only):
-            dismissal = ready | {"mode": "differ"}
-            retry = confirmation["repeat"] | {"expect": dismissal}
-            if not self._run_click_until(click, label, retry, None):
+            def dialog_closed():
+                return not all(
+                    condition_met(self.grabber, self.window, probe) for probe in confirmation_probes
+                )
+
+            if not self._run_click_until(
+                click, label, confirmation["repeat"], None,
+                ready=confirmation_probes, complete=dialog_closed,
+            ):
                 message = f"步驟「{label}」重試後，確認對話框仍未關閉"
                 if shot := self._capture(f"timeout_{label}"):
                     message += f"\n           截圖: {shot}"
@@ -411,7 +426,7 @@ class FlowRunner:
             interruptible_sleep(settle, self.stop_event)
 
     def _run_click_until(
-        self, click: dict, label: str, repeat: dict, next_step: dict | None, *, ready=()
+        self, click: dict, label: str, repeat: dict, next_step: dict | None, *, ready=(), complete=None
     ) -> bool:
         times = max(1, int(repeat.get("times", 3)))
         interval = float(repeat.get("interval", 1.5))
@@ -424,7 +439,12 @@ class FlowRunner:
         if isinstance(specs, dict):
             specs = [specs]
         probes = [s for s in (specs or probes) if "probe" in s]
-        if check is None and not probes:
+        if complete is None and probes:
+            def probes_match():
+                return all(condition_met(self.grabber, self.window, spec) for spec in probes)
+
+            complete = probes_match
+        if check is None and complete is None:
             self.log.detail(
                 "沒有可驗證的下一個畫面條件，只點一次（避免重複點擊造成副作用）"
             )
@@ -437,9 +457,7 @@ class FlowRunner:
                 f"盯著區域 {check['region']}，偵測變化後就去下一個按鈕"
             )
         for attempt in range(1, times + 1):
-            if attempt > 1 and probes and all(
-                condition_met(self.grabber, self.window, spec) for spec in probes
-            ):
+            if attempt > 1 and complete is not None and complete():
                 self.log.detail(f"畫面已在重試前切換，停止重試（共點擊 {attempt - 1} 次）")
                 return True
             if ready and not all(condition_met(self.grabber, self.window, spec) for spec in ready):
@@ -465,11 +483,11 @@ class FlowRunner:
                     )
                     interruptible_sleep(settle, self.stop_event)
                 continue
-            if probes:
+            if complete is not None:
                 if next_hover is not None and not self.wait_only:
                     self._move_pointer(next_hover)
                     interruptible_sleep(hover_settle, self.stop_event)
-                while not all(condition_met(self.grabber, self.window, spec) for spec in probes):
+                while not complete():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break

@@ -175,6 +175,7 @@ def wait_for(
     sleeper=time.sleep,
     *,
     interrupt_matches=None,
+    required_probes=(),
 ) -> Color | None:
     probe = [int(v) for v in spec["probe"]]
     if len(probe) != 4:
@@ -192,7 +193,9 @@ def wait_for(
             return None
         actual = grabber.probe(left, top, width, height)
         now = clock()
-        if evaluate(actual, spec):
+        if evaluate(actual, spec) and all(
+            condition_met(grabber, window, probe) for probe in required_probes
+        ):
             if matched_since is None:
                 matched_since = now
             if now - matched_since >= hold:
