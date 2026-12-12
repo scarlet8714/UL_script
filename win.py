@@ -153,6 +153,7 @@ class GameWindow:
         hwnd: int | None = None,
         expect_size: list[int] | tuple[int, int] | None = None,
         scale_to_window: bool = False,
+        unscaled_sizes: list[list[int]] | None = None,
     ):
         self.title = title or ""
         self.class_name = class_name or ""
@@ -169,6 +170,11 @@ class GameWindow:
         if scale_to_window and self.expect_size is None:
             raise ValueError("啟用 scale_to_window 時必須設定 expect_size")
         self.scale_to_window = scale_to_window
+        self.unscaled_sizes = {
+            (int(width), int(height)) for width, height in unscaled_sizes or ()
+        }
+        if any(min(size) <= 0 for size in self.unscaled_sizes):
+            raise ValueError("unscaled_sizes 的寬高必須大於 0")
         self._hwnd: int | None = None
         self._origin: tuple[int, int] = (0, 0)
         self._size: tuple[int, int] = (0, 0)
@@ -278,8 +284,12 @@ class GameWindow:
         }
 
     @property
+    def _scale_coordinates(self) -> bool:
+        return self.scale_to_window and self.viewport not in self.unscaled_sizes
+
+    @property
     def coordinate_scale(self) -> float:
-        if not self.scale_to_window or self.expect_size is None:
+        if not self._scale_coordinates or self.expect_size is None:
             return 1.0
         width, height = self.viewport
         ref_width, ref_height = self.expect_size
@@ -303,7 +313,7 @@ class GameWindow:
         return None
 
     def _coordinate_inset(self, scale: float) -> tuple[float, float]:
-        if not self.scale_to_window or self.expect_size is None:
+        if not self._scale_coordinates or self.expect_size is None:
             return 0.0, 0.0
         width, height = self.viewport
         ref_width, ref_height = self.expect_size
@@ -318,7 +328,7 @@ class GameWindow:
         return activate(self._hwnd)
 
     def to_absolute(self, x: float, y: float) -> tuple[int, int]:
-        if not self.scale_to_window:
+        if not self._scale_coordinates:
             return self._origin[0] + int(x), self._origin[1] + int(y)
         scale = self.coordinate_scale
         inset_x, inset_y = self._coordinate_inset(scale)
@@ -328,7 +338,7 @@ class GameWindow:
         )
 
     def to_relative(self, x: float, y: float) -> tuple[int, int]:
-        if not self.scale_to_window:
+        if not self._scale_coordinates:
             return int(x) - self._origin[0], int(y) - self._origin[1]
         scale = self.coordinate_scale
         inset_x, inset_y = self._coordinate_inset(scale)

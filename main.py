@@ -77,6 +77,7 @@ def build_window(config: dict, args) -> GameWindow:
         hwnd=args.hwnd or config.get("window_hwnd"),
         expect_size=config.get("expect_size"),
         scale_to_window=bool(config.get("scale_to_window", False)),
+        unscaled_sizes=config.get("unscaled_sizes"),
     )
 
 

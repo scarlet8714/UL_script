@@ -42,6 +42,7 @@ def load_window_settings(config_path: Path, overrides: dict):
         settings["min_size"] = data.get("min_window_size", [1, 1]) or [1, 1]
         settings["expect_size"] = data.get("expect_size")
         settings["scale_to_window"] = bool(data.get("scale_to_window", False))
+        settings["unscaled_sizes"] = data.get("unscaled_sizes")
     for key in list(settings):
         if overrides.get(key):
             settings[key] = overrides[key]
@@ -88,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             min_size=(int(settings["min_size"][0]), int(settings["min_size"][1])),
             expect_size=settings.get("expect_size"),
             scale_to_window=settings.get("scale_to_window", False),
+            unscaled_sizes=settings.get("unscaled_sizes"),
         )
         window.require()
     except ValueError as exc:
