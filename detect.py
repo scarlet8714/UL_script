@@ -182,17 +182,25 @@ def wait_for(
     left, top, width, height = probe_origin(window, spec)
     timeout = float(spec.get("timeout", 30))
     interval = float(spec.get("interval", 0.1))
+    hold = float(spec.get("hold", 0))
     deadline = clock() + timeout
+    matched_since = None
     while True:
         if stop_event.is_set():
             raise WaitAborted
         if interrupt_matches is not None and interrupt_matches():
             return None
         actual = grabber.probe(left, top, width, height)
+        now = clock()
         if evaluate(actual, spec):
-            return actual
-        if clock() >= deadline:
+            if matched_since is None:
+                matched_since = now
+            if now - matched_since >= hold:
+                return actual
+        else:
+            matched_since = None
+        if now >= deadline:
             raise WaitTimeout
-        if on_poll is not None:
+        if on_poll is not None and matched_since is None:
             on_poll(actual)
         sleeper(interval)

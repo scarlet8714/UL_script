@@ -26,7 +26,7 @@ dpi.enable()
 import pyautogui
 
 from detect import format_color
-from flow import Aborted, FlowRunner, StepFailed, hover_point, resolve_interrupt
+from flow import Aborted, FlowRunner, StepFailed, hover_point, resolve_interrupts
 from hotkey import KeyWatcher, parse_vk
 from logger import Logger, error
 from screen import ScreenGrabber
@@ -168,14 +168,15 @@ def cmd_check(window: GameWindow, grabber: ScreenGrabber, config: dict) -> int:
                     f"{'命中（條件已成立）' if hit else '未命中'}"
                 )
             try:
-                interrupt = resolve_interrupt(config, spec)
+                interrupts = resolve_interrupts(config, spec)
             except StepFailed as exc:
                 error(str(exc))
                 return 1
-            probes = interrupt.get("when", [])
-            if probes:
-                hits = sum(condition_met(grabber, window, probe) for probe in probes)
-                print(f"   例外「{interrupt['name']}」探測點命中 {hits}/{len(probes)}")
+            for interrupt in interrupts:
+                probes = interrupt.get("when", [])
+                if probes:
+                    hits = sum(condition_met(grabber, window, probe) for probe in probes)
+                    print(f"   例外「{interrupt['name']}」探測點命中 {hits}/{len(probes)}")
     return 0
 
 

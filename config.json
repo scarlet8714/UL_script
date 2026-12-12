@@ -30,7 +30,12 @@
     "settle": 0.15,
     "timeout": 30,
     "interval": 0.1,
-    "tolerance": 8
+    "tolerance": 8,
+    "confirmation": {
+      "hold": 2.5,
+      "settle": 1.0,
+      "repeat": { "times": 4, "interval": 1.2, "settle": 0.4 }
+    }
   },
   "interrupts": {
     "ap_shortage": {
@@ -68,6 +73,19 @@
           "settle": 1.0
         }
       ]
+    },
+    "room_entry_retry": {
+      "name": "進房未確認，重新選房",
+      "restart_round": true,
+      "hold": 1.0,
+      "capture_on_restart": true,
+      "when": [
+        { "probe": [88, 14, 145, 24], "expect": "848383", "tolerance": 8 },
+        { "probe": [23, 21, 12, 12], "expect": "898888", "tolerance": 8 },
+        { "probe": [13, 428, 14, 66], "expect": "474747" },
+        { "probe": [229, 508, 200, 13], "expect": "7B7B7B" }
+      ],
+      "steps": []
     }
   },
   "once_steps": [],
@@ -81,37 +99,58 @@
           "timeout": 60
         },
         "click": { "point": [230, 90], "jitter": 0 },
-        "settle": 0.3
+        "settle": 0.3,
+        "repeat": {
+          "times": 4,
+          "interval": 1.2,
+          "settle": 0.4,
+          "while_ready": true,
+          "on_failure": "room_entry_retry"
+        }
       },
       {
         "name": "進入房間",
         "wait": {
           "probe": [604, 367, 8, 8],
           "expect": "534E59",
-          "timeout": 60
+          "timeout": 3,
+          "on_timeout": "room_entry_retry"
         },
         "click": { "point": [549, 367], "jitter": 0 },
-        "settle": 0.3
+        "settle": 0.3,
+        "repeat": {
+          "times": 4,
+          "interval": 1.2,
+          "settle": 0.4,
+          "while_ready": true,
+          "on_failure": "room_entry_retry",
+          "expect": [
+            { "probe": [88, 14, 145, 24], "expect": "848383", "tolerance": 8, "mode": "differ" },
+            { "probe": [23, 21, 12, 12], "expect": "898888", "tolerance": 8, "mode": "differ" }
+          ]
+        }
       },
       {
         "name": "確認對手投降",
+        "confirmation": true,
         "wait": {
-          "probe": [473, 428, 96, 17],
-          "expect": "6C5B51",
-          "tolerance": 8,
+          "probe": [591, 361, 29, 12],
+          "expect": "E6E6E6",
           "timeout": 60,
-          "interrupt": {
-            "use": "ap_shortage",
-            "when": [
-              { "probe": [415, 382, 16, 12], "expect": "EFEFEF" },
-              { "probe": [472, 416, 88, 20], "expect": "5F4C41" },
-              { "probe": [476, 432, 66, 10], "expect": "442E21" },
-              { "probe": [392, 542, 10, 10], "expect": "8B81EE", "tolerance": 16 }
-            ]
-          }
+          "interrupt": [
+            {
+              "use": "ap_shortage",
+              "when": [
+                { "probe": [415, 382, 16, 12], "expect": "EFEFEF" },
+                { "probe": [472, 416, 88, 20], "expect": "5F4C41" },
+                { "probe": [476, 432, 66, 10], "expect": "442E21" },
+                { "probe": [392, 542, 10, 10], "expect": "8B81EE", "tolerance": 16 }
+              ]
+            },
+            "room_entry_retry"
+          ]
         },
-        "click": { "point": [476, 477], "jitter": 0 },
-        "settle": 1.0
+        "click": { "point": [476, 477], "jitter": 0 }
       },
       {
         "name": "確認勝利結算",
@@ -284,6 +323,7 @@
     },
     {
       "name": "投降後畫面 6",
+      "confirmation": true,
       "wait": {
         "probe": [
           422,
@@ -298,11 +338,11 @@
       "click": [
         422,
         467
-      ],
-      "settle": 0.3
+      ]
     },
     {
       "name": "投降後畫面 7",
+      "confirmation": true,
       "wait": {
         "probe": [
           465,
@@ -317,8 +357,7 @@
       "click": [
         465,
         477
-      ],
-      "settle": 0.3
+      ]
     },
     {
       "name": "結算畫面 8",

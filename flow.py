@@ -54,6 +54,13 @@ def resolve_interrupt(config: dict, spec: dict) -> dict:
     return original | overrides if overrides else original
 
 
+def resolve_interrupts(config: dict, spec: dict) -> list[dict]:
+    rules = spec.get("interrupt")
+    if isinstance(rules, list):
+        return [resolve_interrupt(config, {"interrupt": rule}) for rule in rules]
+    return [resolve_interrupt(config, spec)] if rules else []
+
+
 def interruptible_sleep(duration: float, stop_event, clock=time.monotonic, sleeper=time.sleep) -> None:
     end = clock() + duration
     while clock() < end:
@@ -212,13 +219,25 @@ class FlowRunner:
 
         started = time.monotonic()
         mode = str(spec.get("mode", "match")).lower()
-        interrupt = resolve_interrupt(self.config, spec)
-        probes = interrupt.get("when", [])
+        interrupts = resolve_interrupts(self.config, spec)
+        interrupt_since: dict[int, float] = {}
+        triggered = None
 
         def interrupt_matches():
-            return all(condition_met(self.grabber, self.window, probe) for probe in probes)
+            nonlocal triggered
+            for index, interrupt in enumerate(interrupts):
+                probes = interrupt.get("when", [])
+                if not probes or not all(condition_met(self.grabber, self.window, probe) for probe in probes):
+                    interrupt_since.pop(index, None)
+                    continue
+                hold = float(interrupt.get("hold", 0))
+                now = time.monotonic()
+                if now - interrupt_since.setdefault(index, now) >= hold:
+                    triggered = interrupt
+                    return True
+            return False
 
-        check_interrupt = interrupt_matches if probes else None
+        check_interrupt = interrupt_matches if interrupts else None
         try:
             if mode == "stable":
                 result = wait_stable(
@@ -233,6 +252,9 @@ class FlowRunner:
         except WaitAborted:
             raise Aborted
         except WaitTimeout:
+            if recovery := spec.get("on_timeout"):
+                self.log.detail(f"步驟「{label}」未等到預期畫面")
+                raise StepInterrupted(resolve_interrupt(self.config, {"interrupt": recovery}))
             expected = (
                 "畫面靜止" if mode == "stable"
                 else format_color(parse_color(spec["expect"]))
@@ -246,9 +268,9 @@ class FlowRunner:
             if shot:
                 message += f"\n           截圖: {shot}"
             raise StepFailed(message)
-        if result is None:
-            self.log.log(f"  偵測到「{interrupt['name']}」")
-            raise StepInterrupted(interrupt)
+        if triggered is not None:
+            self.log.log(f"  偵測到「{triggered['name']}」")
+            raise StepInterrupted(triggered)
         elapsed = time.monotonic() - started
         if mode == "stable":
             self.log.detail(f"畫面已靜止 (Δ={result:.2f}, 用時 {elapsed:.2f}s)")
@@ -339,16 +361,40 @@ class FlowRunner:
             self._move_pointer(hover)
             interruptible_sleep(0.6, self.stop_event)
         waits = step.get("wait")
+        click = _click_target(step)
+        confirmation = self.defaults.get("confirmation") if step.get("confirmation") else None
+        if confirmation is not None:
+            probes = waits_of(step)
+            if len(probes) != 1 or str(probes[0].get("mode", "match")).lower() != "match":
+                raise StepFailed(f"步驟「{label}」的共用確認流程需要一個 match 探測點")
+            ready = probes[0]
         if waits is not None:
             specs = waits if isinstance(waits, list) else [waits]
             for position, spec in enumerate(specs):
                 if position:
                     self.log.detail("附加條件")
+                if confirmation is not None and spec is ready:
+                    spec = spec | {"hold": confirmation["hold"]}
                 self._run_wait(spec, label, hover)
-        click = _click_target(step)
         repeat = step.get("repeat") if isinstance(step.get("repeat"), dict) else None
-        if repeat is not None and click is not None:
-            self._run_click_until(click, label, repeat, next_step)
+        if confirmation is not None and click is not None and not (self.dry_run or self.wait_only):
+            dismissal = ready | {"mode": "differ"}
+            retry = confirmation["repeat"] | {"expect": dismissal}
+            if not self._run_click_until(click, label, retry, None):
+                message = f"步驟「{label}」重試後，確認對話框仍未關閉"
+                if shot := self._capture(f"timeout_{label}"):
+                    message += f"\n           截圖: {shot}"
+                raise StepFailed(message)
+        elif repeat is not None and click is not None:
+            recovery = repeat.get("on_failure")
+            if recovery and (self.dry_run or self.wait_only):
+                self._run_click(click, label)
+            else:
+                ready_probes = waits_of(step) if repeat.get("while_ready") else ()
+                completed = self._run_click_until(click, label, repeat, next_step, ready=ready_probes)
+                if not completed and recovery:
+                    self.log.detail(f"步驟「{label}」未確認畫面切換")
+                    raise StepInterrupted(resolve_interrupt(self.config, {"interrupt": recovery}))
         elif click is not None and "confirm_change" in step:
             self._run_click_and_confirm(click, label, step["confirm_change"])
         elif click is not None:
@@ -357,13 +403,16 @@ class FlowRunner:
         if delay > 0:
             self.log.detail(f"固定延遲 {delay:.2f}s")
             interruptible_sleep(delay, self.stop_event)
-        settle = float(self._setting(step, "settle", 0.15) or 0)
+        settle = self._setting(step, "settle", 0.15)
+        if confirmation is not None and "settle" not in step:
+            settle = confirmation.get("settle", settle)
+        settle = float(settle or 0)
         if settle > 0:
             interruptible_sleep(settle, self.stop_event)
 
     def _run_click_until(
-        self, click: dict, label: str, repeat: dict, next_step: dict | None
-    ) -> None:
+        self, click: dict, label: str, repeat: dict, next_step: dict | None, *, ready=()
+    ) -> bool:
         times = max(1, int(repeat.get("times", 3)))
         interval = float(repeat.get("interval", 1.5))
         settle = float(repeat.get("settle", 0.5))
@@ -380,7 +429,7 @@ class FlowRunner:
                 "沒有可驗證的下一個畫面條件，只點一次（避免重複點擊造成副作用）"
             )
             self._run_click(click, label)
-            return
+            return True
         next_hover = hover_point(next_step) if next_step else None
         baseline = region_color(self.grabber, self.window, check) if check else None
         if check is not None:
@@ -392,7 +441,10 @@ class FlowRunner:
                 condition_met(self.grabber, self.window, spec) for spec in probes
             ):
                 self.log.detail(f"畫面已在重試前切換，停止重試（共點擊 {attempt - 1} 次）")
-                return
+                return True
+            if ready and not all(condition_met(self.grabber, self.window, spec) for spec in ready):
+                self.log.detail("原本可點擊的畫面已消失")
+                return False
             self._run_click(click, label)
             changed = check is None
             deadline = time.monotonic() + interval
@@ -426,18 +478,19 @@ class FlowRunner:
                     self.log.detail(
                         f"確認下一個畫面已出現，停止重試（第 {attempt} 次點擊）"
                     )
-                    return
+                    return True
                 if attempt < times:
                     self.log.detail(f"等待畫面變化逾時，再點一次（第 {attempt} 次）")
                     interruptible_sleep(settle, self.stop_event)
                     continue
-                self.log.detail("仍未偵測到畫面變化，交由下一步等待判定")
-                return
+                self.log.detail("仍未偵測到畫面變化")
+                return False
             self.log.detail(
                 f"確認下一個畫面已出現，停止重試（第 {attempt} 次點擊）"
             )
-            return
-        self.log.detail(f"已重試 {times} 次，交由下一個步驟的等待條件判定")
+            return True
+        self.log.detail(f"已重試 {times} 次，仍未偵測到畫面變化")
+        return False
 
     def run_steps(self, steps: list, label: str) -> None:
         if not steps:
@@ -453,14 +506,25 @@ class FlowRunner:
         self._verify_window()
         self.log.log(f"第 {round_index} 輪開始")
         steps = self.config.get("steps", [])
-        try:
-            self.run_steps(steps, "")
-        except StepInterrupted as exc:
-            if self.dry_run or self.wait_only:
-                raise
-            self.run_steps(exc.interrupt["steps"], "")
-            if not exc.interrupt.get("restart_round"):
-                raise
-            self._verify_window()
-            self.log.log(f"例外流程已完成，重新開始第 {round_index} 輪")
-            self.run_steps(steps, "")
+        recovered = set()
+        while True:
+            try:
+                self.run_steps(steps, "")
+                return
+            except StepInterrupted as exc:
+                if self.dry_run or self.wait_only:
+                    raise
+                name = exc.interrupt["name"]
+                if name in recovered:
+                    message = f"{name}（同一輪重試後仍未解決）"
+                    if shot := self._capture(f"timeout_{name}"):
+                        message += f"\n           截圖: {shot}"
+                    raise StepFailed(message) from exc
+                recovered.add(name)
+                if exc.interrupt.get("capture_on_restart") and (shot := self._capture(f"retry_{name}")):
+                    self.log.detail(f"重試前截圖: {shot}")
+                self.run_steps(exc.interrupt["steps"], "")
+                if not exc.interrupt.get("restart_round"):
+                    raise
+                self._verify_window()
+                self.log.log(f"{name}流程已完成，重新開始第 {round_index} 輪")
